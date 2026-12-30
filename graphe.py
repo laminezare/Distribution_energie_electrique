@@ -1,18 +1,38 @@
-"""Le réseau électrique sous forme de graphe orienté pondéré."""
+"""Le réseau électrique de Bobo-Dioulasso sous forme de graphe orienté pondéré."""
 from collections import deque  # file d'attente, utilisée par le BFS
 import networkx as nx          # bibliothèque pour créer et étudier les graphes
 
-# Les sommets : 3 sources (S1, S2, B1), 2 postes (P1, P2) et 3 zones (Z1, Z2, Z3)
-NOMS = {"S1": "Réseau", "S2": "Solaire", "B1": "Batterie", "P1": "Poste 1",
-        "P2": "Poste 2", "Z1": "Maisons", "Z2": "Santé", "Z3": "Champ"}
+# Les sommets : 3 sources (S1, S2, B1), 2 postes (P1, P2)
+# et 7 zones d'arrivée, une par arrondissement de Bobo-Dioulasso.
+NOMS = {"S1": "Réseau", "S2": "Solaire", "B1": "Batterie",
+        "P1": "Poste 1", "P2": "Poste 2",
+        "Z1": "Arrondissement 1", "Z2": "Arrondissement 2",
+        "Z3": "Arrondissement 3", "Z4": "Arrondissement 4",
+        "Z5": "Arrondissement 5", "Z6": "Arrondissement 6",
+        "Z7": "Arrondissement 7",
+        "Z8": "Aéroport (zone sensible)"}
 
 # Les arcs : (départ, arrivée, capacité en kWh/jour, coût), valeurs fictives
-# Les deux postes créent plusieurs chemins : si une ligne tombe, il en reste un autre
+# Chaque arrondissement est relié aux deux postes : si une ligne tombe, il reste un autre chemin
 LIGNES = [("S1", "P1", 70, 4), ("S1", "P2", 60, 6),
-          ("P1", "Z1", 45, 6), ("P1", "Z2", 40, 6), ("P1", "Z3", 20, 10),
+          # Poste 1 vers les arrondissements
+          ("P1", "Z1", 45, 6), ("P1", "Z2", 40, 6), ("P1", "Z3", 35, 8),
+          ("P1", "Z4", 40, 6), ("P1", "Z5", 35, 5), ("P1", "Z6", 30, 4),
+          ("P1", "Z7", 25, 6),
+          # Poste 2 vers les arrondissements
           ("P2", "Z1", 30, 6), ("P2", "Z2", 35, 6), ("P2", "Z3", 30, 8),
-          ("S2", "Z1", 20, 5), ("S2", "Z3", 25, 7),
-          ("B1", "Z2", 10, 8), ("B1", "Z1", 10, 9)]
+          ("P2", "Z4", 35, 7), ("P2", "Z5", 25, 7), ("P2", "Z6", 40, 6),
+          ("P2", "Z7", 30, 5),
+          # Solaire et batterie, directement vers certains arrondissements
+          ("S2", "Z1", 20, 5), ("S2", "Z5", 25, 7),
+          ("B1", "Z2", 10, 8), ("B1", "Z4", 10, 9),
+          # Aéroport : ne doit jamais se couper, donc relié aux deux postes et à la batterie
+          ("P1", "Z8", 30, 8), ("P2", "Z8", 30, 8), ("B1", "Z8", 6, 5),
+          # La batterie est reliée au réseau : elle sert de secours à l'aéroport
+          ("S1", "B1", 20, 3)]
+
+# Zones qui ne doivent jamais se couper (l'aéroport)
+ZONES_SENSIBLES = ["Z8"]
 
 
 def construire():
