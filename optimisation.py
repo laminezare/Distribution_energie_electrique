@@ -1,41 +1,71 @@
-"""Répartition par flot maximal à coût minimal."""
+"""Répartition d'énergie électrique par flot maximal à coût minimal."""
 import networkx as nx
-from graphe import construire
+from graphe import construire, ZONES_SENSIBLES
 
-# Coûts négatifs pour forcer max_flow_min_cost à privilégier certaines zones en premier
-PRIORITE = {"Z2": -500, "Z1": -100, "Z3": -80}  # plus négatif = servi en premier
 
 def repartir(dispo, demande, methode="priorite", pannes=()):
-    """dispo {'S1':..}, demande {'Z1':..} en kWh. Calcul en dixièmes (entiers)."""
+    """Calcule la répartition d'énergie entre sources et zones.
+
+    Paramètres
+    ----------
+    dispo : dict[str, float]
+        Énergie disponible par source (ex. {'S1': 12.5}) en kWh.
+    demande : dict[str, float]
+        Énergie demandée par zone (ex. {'Z1': 8.0}) en kWh.
+    methode : str, optional
+        Stratégie d'allocation : "priorite" (par défaut) ou "proportionnelle".
+    pannes : iterable[tuple[str, str]], optional
+        Liste ou tuple d'arêtes (lignes) indisponibles à retirer du réseau.
+
+    Note
+    ----
+    Les calculs de capacités sont convertis en dixièmes de kWh (entiers)
+    afin de respecter les exigences des algorithmes de flot de NetworkX.
+    """
+    # Construit le graphe du réseau, puis retire les lignes actuellement en panne
     G = construire()
-    # Conversion des capacités en entiers (dixièmes de kWh) pour éviter les flottants dans le solveur de flot
+    G.remove_edges_from(pannes)
+
+    # Convertit toutes les capacités du réseau en dixièmes de kWh (entiers)
     for _, _, a in G.edges(data=True):
         a["capacite"] *= 10
-    G.remove_edges_from(pannes)  # lignes en panne
 
-    # Facteur de répartition commun aux zones (1.0 = pas de plafonnement global)
+    # Par défaut, chaque zone peut recevoir jusqu'à 100 % de sa demande (facteur 1.0)
     part = 1.0
-    if methode == "proportionnelle":  # chacun reçoit au plus la même fraction
-        # Évite la division par zéro si la demande totale est nulle
+    if methode == "proportionnelle":
+        # Calcule le ratio global max : min(1, offre_totale / demande_totale)
+        # Le max(..., 0.1) évite une division par zéro si la demande totale est nulle
         part = min(1.0, sum(dispo.values()) / max(sum(demande.values()), 0.1))
 
-    # Source virtuelle : relie le nœud de départ aux sources avec leur capacité disponible
+    # Ajoute un super-sommet source ("DEPART") relié à chaque source de production
+    # Coût nul : acheminer depuis DEPART vers une source n'a pas de pénalité
     for s, q in dispo.items():
         G.add_edge("DEPART", s, capacite=round(q * 10), cout=0)
 
-    # Puits virtuel : relie chaque zone au nœud final (avec coût de priorité si demandé)
+    # Ajoute un super-sommet puits ("FIN") relié à chaque zone de consommation
     for z, q in demande.items():
-        G.add_edge(z, "FIN", capacite=round(q * part * 10),
-                   cout=PRIORITE[z] if methode == "priorite" else 0)
+        # Coût négatif = récompense (plus c'est négatif, plus l'algorithme priorise la zone)
+        prio = -500 if z in ZONES_SENSIBLES else -100  # Zones sensibles servies en priorité
+        G.add_edge(
+            z,
+            "FIN",
+            capacite=round(q * part * 10),  # Plafond d'alimentation (ajusté si proportionnel)
+            cout=prio if methode == "priorite" else 0,  # Coût actif uniquement en mode priorité
+        )
 
-    # Résolution du problème de flot maximal à coût minimal
+    # Résout le problème de flot maximal à coût minimal entre DEPART et FIN
     f = nx.max_flow_min_cost(G, "DEPART", "FIN", capacity="capacite", weight="cout")
 
-    # Reconversion des résultats en kWh (division par 10)
-    recu = {z: f[z]["FIN"] / 10 for z in demande}
-    manque = {z: round(max(0, demande[z] - recu[z]), 1) for z in demande}
-    # Flux effectif sur les arêtes du graphe initial (0 si l'arête était en panne ou absente du résultat)
+    # Reconvertit les résultats en kWh (division par 10)
+    recu = {z: f[z]["FIN"] / 10 for z in demande}  # Énergie effectivement reçue par zone
+    manque = {z: round(max(0, demande[z] - recu[z]), 1) for z in demande}  # Écart vs demande initiale
+    # Extrait le flux réel sur chaque ligne du graphe d'origine (0 si absente ou en panne)
     flux = {(u, v): f.get(u, {}).get(v, 0) / 10 for u, v in construire().edges()}
 
-    return {"recu": recu, "manque": manque, "flux": flux,
-            "total_manque": round(sum(manque.values()), 1)}
+    # Retourne le détail par zone, les flux par ligne et le déficit total arrondi
+    return {
+        "recu": recu,
+        "manque": manque,
+        "flux": flux,
+        "total_manque": round(sum(manque.values()), 1),
+    }
