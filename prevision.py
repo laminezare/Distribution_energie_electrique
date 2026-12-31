@@ -1,61 +1,53 @@
-"""
-Prévision de la demande par zone (partie de Fatim).
-
-Attention : la consommation d'apprentissage est SIMULÉE, faute de mesures.
-Le modèle montre la méthode, il ne décrit pas la consommation réelle.
-"""
+"""Prévision de la demande : 7 arrondissements + aéroport (consommation SIMULÉE)."""
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error
 
-# Hypothèses : part des habitants ayant l'électricité ; kWh/personne/jour
-ACCES, KWH_HAB = 0.34, 0.1
+ACCES, KWH_HAB = 0.34, 0.1   # part ayant l'électricité ; kWh/personne/jour (hypothèses)
 
+# Population réelle par arrondissement (monographie INSD, RGPH 2019)
+POIDS = {"Z1": 70165, "Z2": 191254, "Z3": 122536, "Z4": 177049,
+         "Z5": 152296, "Z6": 89836, "Z7": 181467}
+# Même total qu'avant (7 x 400 habitants), réparti selon la part réelle de chaque arrondissement
+TOTAL_HABITANTS = 7 * 400
+
+# Fabrique 3 ans de consommation : chaleur et week-end augmentent la demande
 def simuler():
-    """3 années fictives. On prédit un coefficient : demande / demande de base.
-
-    1 = demande normale ; 1,2 = 20 % de plus ; 0,6 = 40 % de moins.
-    """
-    rng = np.random.default_rng(42)  # graine fixe : mêmes résultats partout
+    """3 années fictives : coefficient = demande / demande de base."""
+    rng = np.random.default_rng(42)
     d = pd.date_range("2022-01-01", "2024-12-31")
-    # X : les informations données au modèle
-    X = pd.DataFrame({"mois": d.month, "jour": d.dayofweek})  # 0 = lundi
-    # Température fictive : cycle annuel + petit hasard
-    X["temp"] = 28 + 4 * np.sin(2 * np.pi * (d.dayofyear - 30) / 365) + rng.normal(0, 1, len(d))
-    bruit = lambda: rng.normal(0, 0.04, len(d))  # variations imprévisibles
-    # Y : les réponses que le modèle doit apprendre
-    Y = pd.DataFrame({
-        "Z1": 1 + 0.03 * (X.temp - 28) + 0.1 * (X.jour >= 5) + bruit(),  # maisons : chaleur, week-end
-        "Z2": 1 + 0.01 * (X.temp - 28) + bruit(),                         # santé : assez stable
-        "Z3": np.where((X.mois >= 11) | (X.mois <= 5), 1.2, 0.6) + bruit()})  # champ : irrigation en saison sèche
-    return X, Y
+    X = pd.DataFrame({"mois": d.month, "jour": d.day_of_week})
+    X["temp"] = 28 + 4 * np.sin(2 * np.pi * (d.day_of_year - 30) / 365) + rng.normal(0, 1, len(d))
+    y = 1 + 0.03 * (X.temp - 28) + 0.1 * (X.jour >= 5) + rng.normal(0, 0.04, len(d))
+    return X, y
 
-X, Y = simuler()
-coupe = 730  # 2 ans pour apprendre, la 3e année pour tester
-# Forêt aléatoire : moyenne de 100 arbres de décision
+# Données d'apprentissage
+X, y = simuler()
+COUPE = 730                  # 2 ans pour apprendre, la 3e pour tester
 modele = RandomForestRegressor(n_estimators=100, min_samples_leaf=5, random_state=42)
-modele.fit(X[:coupe], Y[:coupe])  # apprentissage
+# Le modèle apprend sur les 2 premières années
+modele.fit(X[:COUPE], y[:COUPE])
 
+# Compare le modèle à une moyenne sur la 3e année
 def erreurs():
-    """Renvoie (erreur du modèle, erreur d'une simple moyenne).
+    """(erreur du modèle, erreur d'une simple moyenne)."""
+    moyenne = np.full(len(y) - COUPE, y[:COUPE].mean())
+    return (mean_absolute_error(y[COUPE:], modele.predict(X[COUPE:])),
+            mean_absolute_error(y[COUPE:], moyenne))
 
-    Erreur absolue moyenne sur l'année de test : plus petite = mieux.
-    """
-    moyenne = np.tile(Y[:coupe].mean().values, (len(Y) - coupe, 1))  # référence
-    return (mean_absolute_error(Y[coupe:], modele.predict(X[coupe:])),
-            mean_absolute_error(Y[coupe:], moyenne))
-
-def predire(date, temp, habitants):
-    """Renvoie la demande prévue en kWh/jour : {"Z1": ..., "Z2": ..., "Z3": ...}."""
+# Demande = habitants (part réelle) x accès x kWh/personne x coefficient prévu
+def predire(date, temp):
+    """Demande prévue (kWh/jour) par zone."""
     d = pd.Timestamp(date)
-    # Coefficient prévu pour chacune des trois zones
-    c = modele.predict(pd.DataFrame([{"mois": d.month, "jour": d.dayofweek, "temp": temp}]))[0]
-    # Demande de base : maisons (selon la population), santé, champ
-    base = [habitants * ACCES * KWH_HAB, 30, 40]
-    return {z: round(float(b * k), 1) for z, b, k in zip(["Z1", "Z2", "Z3"], base, c)}
+    k = modele.predict(pd.DataFrame([{"mois": d.month, "jour": d.day_of_week, "temp": temp}]))[0]
+    total = sum(POIDS.values())
+    demande = {z: round(float(TOTAL_HABITANTS * p / total * ACCES * KWH_HAB * k), 1)
+               for z, p in POIDS.items()}
+    # Aéroport : on prend la plus grosse demande des arrondissements
+    demande["Z8"] = max(demande.values())
+    return demande
 
-# Essai rapide avec "python prevision.py"
 if __name__ == "__main__":
-    print(predire("2025-03-15", 31, 1500))
+    print(predire("2025-03-15", 31))
     print("Erreur modèle / moyenne :", erreurs())
